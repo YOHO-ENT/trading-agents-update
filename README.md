@@ -185,6 +185,29 @@ An interface will appear showing results as they load, letting you track the age
   <img src="assets/cli/cli_transaction.png" width="100%" style="display: inline-block; margin: 0 2%;">
 </p>
 
+### Web Console
+
+TradingAgents also includes a low-coupling web console: the frontend is a
+standalone Vite app and talks to the Python package only through the FastAPI
+adapter. API keys remain server-side in `.env` / environment variables.
+
+Start the API server:
+```bash
+tradingagents-api
+# or
+python -m tradingagents_api
+```
+
+Start the frontend in a second terminal:
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Open `http://127.0.0.1:5173`. The frontend expects the API at
+`http://127.0.0.1:8000`; set `VITE_API_BASE_URL` if you run it elsewhere.
+
 ## TradingAgents Package
 
 ### Implementation Details
