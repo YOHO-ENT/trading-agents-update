@@ -1,0 +1,553 @@
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import {
+  Activity,
+  AlertTriangle,
+  BarChart3,
+  BrainCircuit,
+  CheckCircle2,
+  Cpu,
+  Database,
+  GitBranch,
+  Play,
+  Radio,
+  Server,
+} from "lucide-react";
+import {
+  createAnalysis,
+  getAnalysisResult,
+  getConfigOptions,
+  openEventSource,
+  parseJobEvent,
+} from "./api";
+import type {
+  AnalysisRequest,
+  AnalysisResult,
+  AnalystKey,
+  ConfigOptions,
+  JobEvent,
+  JobStatus,
+  LogLine,
+  ProviderOption,
+  RunStats,
+  ToolCall,
+} from "./types";
+
+const sectionLabels: Array<[string, string]> = [
+  ["market", "Market"],
+  ["sentiment", "Sentiment"],
+  ["news", "News"],
+  ["fundamentals", "Fundamentals"],
+  ["research_bull", "Bull"],
+  ["research_bear", "Bear"],
+  ["research_manager", "Research Manager"],
+  ["trader", "Trader"],
+  ["risk_aggressive", "Aggressive Risk"],
+  ["risk_conservative", "Conservative Risk"],
+  ["risk_neutral", "Neutral Risk"],
+  ["portfolio", "Portfolio"],
+];
+
+const emptyStats: RunStats = {
+  llm_calls: 0,
+  tool_calls: 0,
+  tokens_in: 0,
+  tokens_out: 0,
+};
+
+const eventTypes = [
+  "job_started",
+  "agent_status",
+  "message",
+  "tool_call",
+  "report_section",
+  "stats",
+  "completed",
+  "failed",
+] as const;
+
+function todayIso(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function firstRunnable(options: Array<{ value: string }>): string {
+  return options.find((option) => option.value !== "custom")?.value ?? "";
+}
+
+function buildDefaultRequest(options: ConfigOptions): AnalysisRequest {
+  const provider =
+    options.providers.find((item) => item.id === "deepseek" && item.api_key_configured) ??
+    options.providers.find((item) => item.api_key_configured) ??
+    options.providers[0];
+  return {
+    ticker: "SPY",
+    trade_date: todayIso(),
+    asset_type: "auto",
+    analysts: options.analysts.map((item) => item.id),
+    llm_provider: provider.id,
+    quick_think_llm: firstRunnable(provider.models.quick),
+    deep_think_llm: firstRunnable(provider.models.deep),
+    research_depth: 1,
+    output_language: "English",
+    checkpoint_enabled: false,
+  };
+}
+
+export default function App() {
+  const [options, setOptions] = useState<ConfigOptions | null>(null);
+  const [form, setForm] = useState<AnalysisRequest | null>(null);
+  const [jobId, setJobId] = useState<string | null>(null);
+  const [status, setStatus] = useState<JobStatus>("queued");
+  const [agentStatus, setAgentStatus] = useState<Record<string, string>>({});
+  const [stats, setStats] = useState<RunStats>(emptyStats);
+  const [logs, setLogs] = useState<LogLine[]>([]);
+  const [toolCalls, setToolCalls] = useState<ToolCall[]>([]);
+  const [sections, setSections] = useState<Record<string, string>>({});
+  const [activeSection, setActiveSection] = useState("portfolio");
+  const [result, setResult] = useState<AnalysisResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const eventSourceRef = useRef<EventSource | null>(null);
+
+  useEffect(() => {
+    getConfigOptions()
+      .then((loaded) => {
+        setOptions(loaded);
+        setForm(buildDefaultRequest(loaded));
+      })
+      .catch((err: Error) => setError(err.message));
+  }, []);
+
+  useEffect(() => {
+    return () => eventSourceRef.current?.close();
+  }, []);
+
+  const selectedProvider = useMemo<ProviderOption | null>(() => {
+    if (!options || !form) return null;
+    return options.providers.find((provider) => provider.id === form.llm_provider) ?? null;
+  }, [options, form]);
+
+  const visibleSections = useMemo(() => {
+    return sectionLabels.filter(([key]) => Boolean(sections[key]?.trim()));
+  }, [sections]);
+
+  function updateForm(update: Partial<AnalysisRequest>) {
+    setForm((current) => (current ? { ...current, ...update } : current));
+  }
+
+  function changeProvider(providerId: string) {
+    if (!options) return;
+    const provider = options.providers.find((item) => item.id === providerId);
+    if (!provider) return;
+    updateForm({
+      llm_provider: provider.id,
+      quick_think_llm: firstRunnable(provider.models.quick),
+      deep_think_llm: firstRunnable(provider.models.deep),
+    });
+  }
+
+  function toggleAnalyst(analyst: AnalystKey) {
+    if (!form) return;
+    const exists = form.analysts.includes(analyst);
+    const next = exists
+      ? form.analysts.filter((item) => item !== analyst)
+      : [...form.analysts, analyst];
+    if (next.length > 0) {
+      updateForm({ analysts: next });
+    }
+  }
+
+  async function handleSubmit(event: FormEvent) {
+    event.preventDefault();
+    if (!form) return;
+    setSubmitting(true);
+    setError(null);
+    setResult(null);
+    setSections({});
+    setLogs([]);
+    setToolCalls([]);
+    setAgentStatus({});
+    setStats(emptyStats);
+    eventSourceRef.current?.close();
+
+    try {
+      const created = await createAnalysis({ ...form, ticker: form.ticker.trim().toUpperCase() });
+      setJobId(created.job_id);
+      setStatus(created.status);
+      connectEvents(created.job_id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  function connectEvents(nextJobId: string) {
+    const source = openEventSource(nextJobId);
+    eventSourceRef.current = source;
+    eventTypes.forEach((eventType) => {
+      source.addEventListener(eventType, (raw) => {
+        void handleJobEvent(parseJobEvent(raw as MessageEvent<string>), nextJobId, source);
+      });
+    });
+    source.onerror = () => {
+      setLogs((current) => [
+        ...current,
+        {
+          seq: current.length + 1,
+          kind: "System",
+          content: "Event stream disconnected. The analysis may still be running.",
+        },
+      ]);
+    };
+  }
+
+  async function handleJobEvent(event: JobEvent, nextJobId: string, source: EventSource) {
+    if (event.type === "job_started") {
+      setStatus("running");
+    }
+    if (event.type === "agent_status") {
+      const agents = event.data.agents;
+      if (agents && typeof agents === "object") {
+        setAgentStatus(agents as Record<string, string>);
+      }
+    }
+    if (event.type === "message") {
+      setLogs((current) => [
+        ...current.slice(-199),
+        {
+          seq: event.seq,
+          kind: String(event.data.message_type ?? "Message"),
+          content: String(event.data.content ?? ""),
+        },
+      ]);
+    }
+    if (event.type === "tool_call") {
+      setToolCalls((current) => [
+        ...current.slice(-49),
+        {
+          name: String(event.data.name ?? "tool"),
+          args: event.data.args,
+        },
+      ]);
+    }
+    if (event.type === "report_section") {
+      const key = String(event.data.key ?? "");
+      const content = String(event.data.content ?? "");
+      setSections((current) => ({ ...current, [key]: content }));
+      setActiveSection(key);
+    }
+    if (event.type === "stats") {
+      const nextStats = event.data.stats;
+      if (nextStats && typeof nextStats === "object") {
+        setStats(nextStats as RunStats);
+      }
+    }
+    if (event.type === "completed") {
+      setStatus("completed");
+      source.close();
+      const completed = await getAnalysisResult(nextJobId);
+      setResult(completed);
+      setStats(completed.stats);
+      setSections(completed.sections);
+      setActiveSection("portfolio");
+    }
+    if (event.type === "failed") {
+      setStatus("failed");
+      source.close();
+      setError(String(event.data.error ?? "Analysis failed"));
+    }
+  }
+
+  if (!options || !form) {
+    return (
+      <main className="shell">
+        <div className="loading">Loading console configuration...</div>
+      </main>
+    );
+  }
+
+  const canStart = !submitting && status !== "running" && form.analysts.length > 0;
+
+  return (
+    <main className="shell">
+      <section className="main-stage" id="analysis">
+        <header className="topbar">
+          <div>
+            <span className="eyebrow">Financial Intelligence Console</span>
+            <h1>Analysis Control Room</h1>
+            <p>Multi-agent research flow, tool telemetry, and final portfolio decision.</p>
+          </div>
+          <div className={`status-pill ${status}`}>
+            <Radio size={16} />
+            <span>{status}</span>
+          </div>
+        </header>
+
+        {error && (
+          <section className="alert">
+            <AlertTriangle size={18} />
+            <span>{error}</span>
+          </section>
+        )}
+
+        <div className="layout">
+          <form className="panel control-panel" onSubmit={handleSubmit}>
+            <div className="panel-title">
+              <Server size={18} />
+              <h2>Analysis Setup</h2>
+            </div>
+
+            <label>
+              Ticker
+              <input
+                value={form.ticker}
+                onChange={(event) => updateForm({ ticker: event.target.value.toUpperCase() })}
+                placeholder="SPY"
+                maxLength={32}
+              />
+            </label>
+
+            <label>
+              Analysis Date
+              <input
+                type="date"
+                value={form.trade_date}
+                onChange={(event) => updateForm({ trade_date: event.target.value })}
+              />
+            </label>
+
+            <label>
+              Asset Type
+              <select
+                value={form.asset_type}
+                onChange={(event) => updateForm({ asset_type: event.target.value as AnalysisRequest["asset_type"] })}
+              >
+                {options.asset_types.map((assetType) => (
+                  <option key={assetType} value={assetType}>
+                    {assetType}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <fieldset>
+              <legend>Analysts</legend>
+              <div className="checks">
+                {options.analysts.map((analyst) => (
+                  <label className="check" key={analyst.id}>
+                    <input
+                      type="checkbox"
+                      checked={form.analysts.includes(analyst.id)}
+                      onChange={() => toggleAnalyst(analyst.id)}
+                    />
+                    <span>{analyst.label}</span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+
+            <label>
+              Provider
+              <select value={form.llm_provider} onChange={(event) => changeProvider(event.target.value)}>
+                {options.providers.map((provider) => (
+                  <option key={provider.id} value={provider.id}>
+                    {provider.label}
+                    {provider.requires_api_key && !provider.api_key_configured ? " (missing key)" : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label>
+              Quick Model
+              <select
+                value={form.quick_think_llm}
+                onChange={(event) => updateForm({ quick_think_llm: event.target.value })}
+              >
+                {selectedProvider?.models.quick
+                  .filter((model) => model.value !== "custom")
+                  .map((model) => (
+                    <option key={model.value} value={model.value}>
+                      {model.label}
+                    </option>
+                  ))}
+              </select>
+            </label>
+
+            <label>
+              Deep Model
+              <select
+                value={form.deep_think_llm}
+                onChange={(event) => updateForm({ deep_think_llm: event.target.value })}
+              >
+                {selectedProvider?.models.deep
+                  .filter((model) => model.value !== "custom")
+                  .map((model) => (
+                    <option key={model.value} value={model.value}>
+                      {model.label}
+                    </option>
+                  ))}
+              </select>
+            </label>
+
+            <label>
+              Research Depth
+              <select
+                value={form.research_depth}
+                onChange={(event) => updateForm({ research_depth: Number(event.target.value) as 1 | 3 | 5 })}
+              >
+                {options.research_depths.map((depth) => (
+                  <option key={depth.value} value={depth.value}>
+                    {depth.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label>
+              Output Language
+              <select
+                value={form.output_language}
+                onChange={(event) => updateForm({ output_language: event.target.value })}
+              >
+                {options.languages.map((language) => (
+                  <option key={language} value={language}>
+                    {language}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="check inline">
+              <input
+                type="checkbox"
+                checked={form.checkpoint_enabled}
+                onChange={(event) => updateForm({ checkpoint_enabled: event.target.checked })}
+              />
+              <span>Enable checkpoint resume</span>
+            </label>
+
+            <button className="primary" type="submit" disabled={!canStart}>
+              <Play size={17} />
+              <span>{submitting ? "Starting..." : "Run analysis"}</span>
+            </button>
+          </form>
+
+          <section className="workspace">
+            <div className="metrics-grid">
+              <Metric label="LLM Calls" value={stats.llm_calls} />
+              <Metric label="Tool Calls" value={stats.tool_calls} />
+              <Metric label="Input Tokens" value={stats.tokens_in} />
+              <Metric label="Output Tokens" value={stats.tokens_out} />
+            </div>
+
+            {result && (
+              <section className="decision panel">
+                <div className="panel-title core-title">
+                  <BrainCircuit size={18} />
+                  <h2>Core Mind Decision</h2>
+                </div>
+                <div className="decision-row">
+                  <strong>{result.decision}</strong>
+                  {jobId && <span>Job {jobId.slice(0, 8)}</span>}
+                </div>
+                <ReactMarkdown>{result.final_trade_decision}</ReactMarkdown>
+                {result.log_path && <p className="path-text">{result.log_path}</p>}
+              </section>
+            )}
+
+            <section className="panel">
+              <div className="panel-title">
+                <GitBranch size={18} />
+                <h2>Agent Pipeline</h2>
+              </div>
+              <div className="agent-grid">
+                {Object.entries(agentStatus).map(([agent, agentState]) => (
+                  <div className={`agent ${agentState}`} key={agent}>
+                    <span>{agent}</span>
+                    <strong>{agentState}</strong>
+                  </div>
+                ))}
+                {Object.keys(agentStatus).length === 0 && <p className="muted">Start an analysis to see agent status.</p>}
+              </div>
+            </section>
+
+            <section className="panel report-panel">
+              <div className="panel-title">
+                <BarChart3 size={18} />
+                <h2>Data Flow Theater</h2>
+              </div>
+              <div className="tabs">
+                {visibleSections.length === 0 ? (
+                  <span className="muted">Reports will appear as agents finish.</span>
+                ) : (
+                  visibleSections.map(([key, label]) => (
+                    <button
+                      className={activeSection === key ? "tab active" : "tab"}
+                      key={key}
+                      type="button"
+                      onClick={() => setActiveSection(key)}
+                    >
+                      {label}
+                    </button>
+                  ))
+                )}
+              </div>
+              <article className="markdown-body">
+                {sections[activeSection] ? (
+                  <ReactMarkdown>{sections[activeSection]}</ReactMarkdown>
+                ) : (
+                  <p className="muted">No report section selected.</p>
+                )}
+              </article>
+            </section>
+
+            <div className="lower-grid">
+              <section className="panel log-panel">
+                <div className="panel-title">
+                  <Database size={18} />
+                  <h2>Event Log</h2>
+                </div>
+                <div className="scroll">
+                  {logs.map((line) => (
+                    <div className="log-line" key={`${line.seq}-${line.kind}`}>
+                      <span>{line.kind}</span>
+                      <p>{line.content}</p>
+                    </div>
+                  ))}
+                  {logs.length === 0 && <p className="muted">No events yet.</p>}
+                </div>
+              </section>
+
+              <section className="panel log-panel">
+                <div className="panel-title">
+                  <Cpu size={18} />
+                  <h2>Tool Calls</h2>
+                </div>
+                <div className="scroll">
+                  {toolCalls.map((toolCall, index) => (
+                    <div className="tool-line" key={`${toolCall.name}-${index}`}>
+                      <strong>{toolCall.name}</strong>
+                      <code>{JSON.stringify(toolCall.args)}</code>
+                    </div>
+                  ))}
+                  {toolCalls.length === 0 && <p className="muted">No tool calls yet.</p>}
+                </div>
+              </section>
+            </div>
+          </section>
+        </div>
+      </section>
+    </main>
+  );
+}
+
+function Metric({ label, value }: { label: string; value: number }) {
+  return (
+    <div className="metric">
+      <span>{label}</span>
+      <strong>{value.toLocaleString()}</strong>
+    </div>
+  );
+}

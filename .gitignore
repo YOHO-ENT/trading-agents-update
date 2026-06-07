@@ -51,6 +51,13 @@ coverage.xml
 .pytest_cache/
 cover/
 
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/coverage/
+frontend/.vite/
+*.tsbuildinfo
+
 # Translations
 *.mo
 *.pot
