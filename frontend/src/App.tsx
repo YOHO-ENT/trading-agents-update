@@ -1,13 +1,15 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import {
-  Activity,
   AlertTriangle,
+  ArrowLeft,
   BarChart3,
   BrainCircuit,
-  CheckCircle2,
   Cpu,
   Database,
+  Download,
+  FileText,
+  Folder,
   GitBranch,
   Play,
   Radio,
@@ -17,6 +19,10 @@ import {
   createAnalysis,
   getAnalysisResult,
   getConfigOptions,
+  getMarkdownReport,
+  getMarkdownReportUrl,
+  getSavedMarkdownReportDownloadUrl,
+  listMarkdownReports,
   openEventSource,
   parseJobEvent,
 } from "./api";
@@ -28,10 +34,30 @@ import type {
   JobEvent,
   JobStatus,
   LogLine,
+  MarkdownReportContent,
+  MarkdownReportSummary,
   ProviderOption,
   RunStats,
   ToolCall,
 } from "./types";
+
+interface ReportFolder {
+  key: string;
+  ticker: string;
+  trade_date: string;
+  reports: MarkdownReportSummary[];
+  modified_at: string;
+  size_bytes: number;
+}
+
+type ReportNavigationView = "analysis" | "reports" | "folder" | "report";
+
+interface ReportNavigationState {
+  view: ReportNavigationView;
+  depth: number;
+  folderKey?: string;
+  reportId?: string;
+}
 
 const sectionLabels: Array<[string, string]> = [
   ["market", "Market"],
@@ -74,6 +100,99 @@ function firstRunnable(options: Array<{ value: string }>): string {
   return options.find((option) => option.value !== "custom")?.value ?? "";
 }
 
+function formatBytes(value: number): string {
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+  return `${(value / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function formatAnalysisCount(value: number): string {
+  return `${value.toLocaleString()} ${value === 1 ? "analysis" : "analyses"}`;
+}
+
+function navigationDepth(view: ReportNavigationView): number {
+  if (view === "reports") return 1;
+  if (view === "folder") return 2;
+  if (view === "report") return 3;
+  return 0;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function readReportNavigationState(state: unknown): ReportNavigationState {
+  if (!isRecord(state) || !isRecord(state.tradingAgentsNavigation)) {
+    return { view: "analysis", depth: 0 };
+  }
+
+  const nav = state.tradingAgentsNavigation;
+  const view = typeof nav.view === "string" ? nav.view : "analysis";
+  if (view === "reports") {
+    return { view, depth: navigationDepth(view) };
+  }
+  if (view === "folder") {
+    const folderKey = typeof nav.folderKey === "string" ? nav.folderKey : undefined;
+    return folderKey ? { view, folderKey, depth: navigationDepth(view) } : { view: "reports", depth: 1 };
+  }
+  if (view === "report") {
+    const folderKey = typeof nav.folderKey === "string" ? nav.folderKey : undefined;
+    const reportId = typeof nav.reportId === "string" ? nav.reportId : undefined;
+    return folderKey && reportId
+      ? { view, folderKey, reportId, depth: navigationDepth(view) }
+      : { view: "reports", depth: 1 };
+  }
+  return { view: "analysis", depth: 0 };
+}
+
+function writeReportNavigationState(nav: ReportNavigationState, mode: "push" | "replace" = "push") {
+  const currentState = isRecord(window.history.state) ? window.history.state : {};
+  const nextState = { ...currentState, tradingAgentsNavigation: nav };
+  if (mode === "replace") {
+    window.history.replaceState(nextState, "", window.location.href);
+  } else {
+    window.history.pushState(nextState, "", window.location.href);
+  }
+}
+
+function reportFolderKey(report: MarkdownReportSummary): string {
+  return `${report.ticker}/${report.trade_date}`;
+}
+
+function sortReportsInFolder(reports: MarkdownReportSummary[]): MarkdownReportSummary[] {
+  return [...reports].sort((first, second) => {
+    if (first.name === "complete_report.md") return -1;
+    if (second.name === "complete_report.md") return 1;
+    return first.relative_path.localeCompare(second.relative_path);
+  });
+}
+
+function buildReportFolders(reports: MarkdownReportSummary[]): ReportFolder[] {
+  const grouped = new Map<string, ReportFolder>();
+  for (const report of reports) {
+    const key = reportFolderKey(report);
+    const current =
+      grouped.get(key) ??
+      ({
+        key,
+        ticker: report.ticker,
+        trade_date: report.trade_date,
+        reports: [],
+        modified_at: report.modified_at,
+        size_bytes: 0,
+      } satisfies ReportFolder);
+    current.reports.push(report);
+    current.size_bytes += report.size_bytes;
+    if (new Date(report.modified_at).getTime() > new Date(current.modified_at).getTime()) {
+      current.modified_at = report.modified_at;
+    }
+    grouped.set(key, current);
+  }
+  return [...grouped.values()]
+    .map((folder) => ({ ...folder, reports: sortReportsInFolder(folder.reports) }))
+    .sort((first, second) => new Date(second.modified_at).getTime() - new Date(first.modified_at).getTime());
+}
+
 function buildDefaultRequest(options: ConfigOptions): AnalysisRequest {
   const provider =
     options.providers.find((item) => item.id === "deepseek" && item.api_key_configured) ??
@@ -105,9 +224,17 @@ export default function App() {
   const [sections, setSections] = useState<Record<string, string>>({});
   const [activeSection, setActiveSection] = useState("portfolio");
   const [result, setResult] = useState<AnalysisResult | null>(null);
+  const [savedReports, setSavedReports] = useState<MarkdownReportSummary[]>([]);
+  const [selectedReport, setSelectedReport] = useState<MarkdownReportContent | null>(null);
+  const [reportsLoading, setReportsLoading] = useState(false);
+  const [reportError, setReportError] = useState<string | null>(null);
+  const [reportsViewOpen, setReportsViewOpen] = useState(false);
+  const [selectedReportFolder, setSelectedReportFolder] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const eventSourceRef = useRef<EventSource | null>(null);
+  const navigationRef = useRef<ReportNavigationState>({ view: "analysis", depth: 0 });
+  const reportLoadRef = useRef(0);
 
   useEffect(() => {
     getConfigOptions()
@@ -122,6 +249,24 @@ export default function App() {
     return () => eventSourceRef.current?.close();
   }, []);
 
+  useEffect(() => {
+    void refreshSavedReports();
+  }, []);
+
+  useEffect(() => {
+    const initialNavigation = readReportNavigationState(window.history.state);
+    navigationRef.current = initialNavigation;
+    writeReportNavigationState(initialNavigation, "replace");
+    applyReportNavigation(initialNavigation);
+
+    function handlePopState(event: PopStateEvent) {
+      applyReportNavigation(readReportNavigationState(event.state));
+    }
+
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
+
   const selectedProvider = useMemo<ProviderOption | null>(() => {
     if (!options || !form) return null;
     return options.providers.find((provider) => provider.id === form.llm_provider) ?? null;
@@ -130,6 +275,12 @@ export default function App() {
   const visibleSections = useMemo(() => {
     return sectionLabels.filter(([key]) => Boolean(sections[key]?.trim()));
   }, [sections]);
+
+  const reportFolders = useMemo(() => buildReportFolders(savedReports), [savedReports]);
+  const activeReportFolder = useMemo(
+    () => reportFolders.find((folder) => folder.key === selectedReportFolder) ?? null,
+    [reportFolders, selectedReportFolder],
+  );
 
   function updateForm(update: Partial<AnalysisRequest>) {
     setForm((current) => (current ? { ...current, ...update } : current));
@@ -154,6 +305,106 @@ export default function App() {
       : [...form.analysts, analyst];
     if (next.length > 0) {
       updateForm({ analysts: next });
+    }
+  }
+
+  async function refreshSavedReports() {
+    setReportsLoading(true);
+    setReportError(null);
+    try {
+      const reports = await listMarkdownReports();
+      setSavedReports(reports);
+      setSelectedReportFolder((current) => {
+        if (!current) return current;
+        return reports.some((report) => reportFolderKey(report) === current) ? current : null;
+      });
+      setSelectedReport((current) => {
+        if (!current) return current;
+        return reports.some((report) => report.id === current.id) ? current : null;
+      });
+    } catch (err) {
+      setReportError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setReportsLoading(false);
+    }
+  }
+
+  async function loadSavedReport(reportId: string) {
+    const loadId = reportLoadRef.current + 1;
+    reportLoadRef.current = loadId;
+    setReportError(null);
+    try {
+      const report = await getMarkdownReport(reportId);
+      if (reportLoadRef.current === loadId) {
+        setSelectedReport(report);
+      }
+    } catch (err) {
+      if (reportLoadRef.current === loadId) {
+        setReportError(err instanceof Error ? err.message : String(err));
+      }
+    }
+  }
+
+  function clearSelectedReport() {
+    reportLoadRef.current += 1;
+    setSelectedReport(null);
+  }
+
+  function applyReportNavigation(nav: ReportNavigationState) {
+    navigationRef.current = nav;
+    setReportsViewOpen(nav.view !== "analysis");
+
+    if (nav.view === "folder" || nav.view === "report") {
+      setSelectedReportFolder(nav.folderKey ?? null);
+    } else {
+      setSelectedReportFolder(null);
+    }
+
+    if (nav.view === "report" && nav.reportId) {
+      void loadSavedReport(nav.reportId);
+    } else {
+      clearSelectedReport();
+    }
+  }
+
+  function navigateReports(nav: Omit<ReportNavigationState, "depth">, mode: "push" | "replace" = "push") {
+    const nextNavigation = { ...nav, depth: navigationDepth(nav.view) };
+    navigationRef.current = nextNavigation;
+    writeReportNavigationState(nextNavigation, mode);
+    applyReportNavigation(nextNavigation);
+  }
+
+  function openReportsView() {
+    navigateReports({ view: "reports" });
+    void refreshSavedReports();
+  }
+
+  function openReportFolder(folder: ReportFolder) {
+    navigateReports({ view: "folder", folderKey: folder.key });
+  }
+
+  function openSavedReport(report: MarkdownReportSummary) {
+    navigateReports(
+      { view: "report", folderKey: reportFolderKey(report), reportId: report.id },
+      navigationRef.current.view === "report" ? "replace" : "push",
+    );
+  }
+
+  function backToReportFolders() {
+    const depth = navigationRef.current.depth;
+    if (depth > 1) {
+      window.history.go(1 - depth);
+    } else {
+      navigateReports({ view: "reports" }, "replace");
+    }
+  }
+
+  function backToAnalysis() {
+    const depth = navigationRef.current.depth;
+    if (depth > 0) {
+      window.history.go(-depth);
+    } else {
+      navigateReports({ view: "analysis" }, "replace");
     }
   }
 
@@ -251,6 +502,7 @@ export default function App() {
       setStats(completed.stats);
       setSections(completed.sections);
       setActiveSection("portfolio");
+      void refreshSavedReports();
     }
     if (event.type === "failed") {
       setStatus("failed");
@@ -268,6 +520,105 @@ export default function App() {
   }
 
   const canStart = !submitting && status !== "running" && form.analysts.length > 0;
+
+  if (reportsViewOpen) {
+    return (
+      <main className="shell">
+        <section className="main-stage">
+          <header className="topbar">
+            <div>
+              <span className="eyebrow">Markdown Archive</span>
+              <h1>Saved MD Reports</h1>
+              <p>Review existing markdown reports and download source files from the local report archive.</p>
+            </div>
+            <button className="ghost-button back-button" type="button" onClick={backToAnalysis}>
+              <ArrowLeft size={16} />
+              <span>Back to Analysis</span>
+            </button>
+          </header>
+
+          <section className="panel saved-reports-panel report-library">
+            <div className="panel-title reports-title">
+              <div>
+                {activeReportFolder ? <FileText size={18} /> : <Folder size={18} />}
+                <h2>{activeReportFolder ? `${activeReportFolder.ticker} · ${activeReportFolder.trade_date}` : "Saved MD Reports"}</h2>
+              </div>
+              <div className="report-library-actions">
+                {activeReportFolder && (
+                  <button className="ghost-button" type="button" onClick={backToReportFolders}>
+                    <ArrowLeft size={16} />
+                    <span>Back to Folders</span>
+                  </button>
+                )}
+                <button className="ghost-button" type="button" onClick={() => void refreshSavedReports()}>
+                  {reportsLoading ? "Loading" : "Refresh"}
+                </button>
+              </div>
+            </div>
+            {reportError && <p className="report-error">{reportError}</p>}
+            {!activeReportFolder ? (
+              <div className="report-folder-list">
+                {reportFolders.map((folder) => (
+                  <button className="report-folder-row" key={folder.key} type="button" onClick={() => openReportFolder(folder)}>
+                    <span className="folder-mark">
+                      <Folder size={19} />
+                    </span>
+                    <span>
+                      <strong>
+                        {folder.ticker} · {folder.trade_date}
+                      </strong>
+                      <em>
+                        {folder.reports.length.toLocaleString()} reports · {formatBytes(folder.size_bytes)} · latest{" "}
+                        {new Date(folder.modified_at).toLocaleString()}
+                      </em>
+                    </span>
+                  </button>
+                ))}
+                {reportFolders.length === 0 && <p className="muted">No saved report folders yet.</p>}
+              </div>
+            ) : (
+              <div className="saved-reports-layout">
+                <div className="saved-report-list">
+                  {activeReportFolder.reports.map((report) => (
+                    <div className={`saved-report-row ${selectedReport?.id === report.id ? "active" : ""}`} key={report.id}>
+                      <button type="button" onClick={() => void openSavedReport(report)}>
+                        <strong>{report.name}</strong>
+                        <span>{report.relative_path}</span>
+                      </button>
+                      <a
+                        className="report-row-download"
+                        href={getSavedMarkdownReportDownloadUrl(report.id)}
+                        download
+                        aria-label={`Download ${report.name}`}
+                      >
+                        <Download size={15} />
+                        <span>Download</span>
+                      </a>
+                    </div>
+                  ))}
+                  {activeReportFolder.reports.length === 0 && <p className="muted">No markdown reports in this folder.</p>}
+                </div>
+
+                <article className="saved-report-preview markdown-body">
+                  {selectedReport ? (
+                    <>
+                      <div className="preview-meta">
+                        <span>{formatBytes(selectedReport.size_bytes)}</span>
+                        <span>{new Date(selectedReport.modified_at).toLocaleString()}</span>
+                      </div>
+                      <ReactMarkdown>{selectedReport.content}</ReactMarkdown>
+                    </>
+                  ) : (
+                    <p className="muted">Click a markdown report to preview it here.</p>
+                  )}
+                </article>
+              </div>
+            )}
+          </section>
+        </section>
+      </main>
+    );
+  }
 
   return (
     <main className="shell">
@@ -450,10 +801,19 @@ export default function App() {
                 </div>
                 <div className="decision-row">
                   <strong>{result.decision}</strong>
-                  {jobId && <span>Job {jobId.slice(0, 8)}</span>}
+                  <div className="decision-actions">
+                    {jobId && <span>Job {jobId.slice(0, 8)}</span>}
+                    {jobId && result.markdown_report_path && (
+                      <a className="report-download" href={getMarkdownReportUrl(jobId)} download>
+                        <Download size={15} />
+                        <span>Download MD</span>
+                      </a>
+                    )}
+                  </div>
                 </div>
                 <ReactMarkdown>{result.final_trade_decision}</ReactMarkdown>
                 {result.log_path && <p className="path-text">{result.log_path}</p>}
+                {result.markdown_report_path && <p className="path-text">{result.markdown_report_path}</p>}
               </section>
             )}
 
@@ -536,6 +896,17 @@ export default function App() {
                 </div>
               </section>
             </div>
+
+            <section className="panel report-entry-panel">
+              <div className="panel-title">
+                <FileText size={18} />
+                <h2>Saved MD Reports</h2>
+              </div>
+              <button className="report-entry-link" type="button" onClick={openReportsView}>
+                <span>Open saved markdown reports</span>
+                <strong>{formatAnalysisCount(reportFolders.length)}</strong>
+              </button>
+            </section>
           </section>
         </div>
       </section>

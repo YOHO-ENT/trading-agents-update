@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseJobEvent } from "./api";
+import { getMarkdownReportUrl, getSavedMarkdownReportDownloadUrl, parseJobEvent } from "./api";
 
 describe("parseJobEvent", () => {
   it("parses SSE message data", () => {
@@ -17,3 +17,16 @@ describe("parseJobEvent", () => {
   });
 });
 
+describe("getMarkdownReportUrl", () => {
+  it("builds the markdown download endpoint", () => {
+    expect(getMarkdownReportUrl("job-123")).toBe("http://127.0.0.1:8000/api/analyses/job-123/report.md");
+  });
+});
+
+describe("getSavedMarkdownReportDownloadUrl", () => {
+  it("builds the saved markdown report download endpoint", () => {
+    expect(getSavedMarkdownReportDownloadUrl("report-id")).toBe(
+      "http://127.0.0.1:8000/api/reports/report-id/download",
+    );
+  });
+});

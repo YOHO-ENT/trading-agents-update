@@ -84,6 +84,7 @@ export interface AnalysisResult {
   sections: Record<string, string>;
   stats: RunStats;
   log_path?: string | null;
+  markdown_report_path?: string | null;
 }
 
 export interface ToolCall {
@@ -97,3 +98,16 @@ export interface LogLine {
   content: string;
 }
 
+export interface MarkdownReportSummary {
+  id: string;
+  ticker: string;
+  trade_date: string;
+  name: string;
+  relative_path: string;
+  modified_at: string;
+  size_bytes: number;
+}
+
+export interface MarkdownReportContent extends MarkdownReportSummary {
+  content: string;
+}

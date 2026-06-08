@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from pathlib import Path
+from collections.abc import Callable
 from threading import Thread
 from typing import Any
 from uuid import UUID
@@ -10,9 +12,10 @@ from uuid import UUID
 import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 
 from tradingagents.graph.analyst_execution import ANALYST_NODE_SPECS
+from tradingagents.default_config import DEFAULT_CONFIG
 from tradingagents.llm_clients.api_key_env import get_api_key_env
 from tradingagents.llm_clients.model_catalog import MODEL_OPTIONS
 from tradingagents_api.job_store import JobEvent, JobStore
@@ -21,17 +24,30 @@ from tradingagents_api.models import (
     AnalysisRequest,
     AnalysisResultResponse,
     JobStatusResponse,
+    MarkdownReportContentResponse,
+    MarkdownReportListResponse,
 )
+from tradingagents_api.report_registry import list_markdown_reports, read_markdown_report, resolve_report_path
 from tradingagents_api.runner import WebAnalysisRunner
+from tradingagents_api.ticker_preflight import (
+    TickerPreflightNotFound,
+    TickerPreflightUnavailable,
+    validate_ticker_has_recent_market_data,
+)
 
 
 store = JobStore()
 runner = WebAnalysisRunner(store)
 
 
-def create_app(job_store: JobStore | None = None, job_runner: WebAnalysisRunner | None = None) -> FastAPI:
+def create_app(
+    job_store: JobStore | None = None,
+    job_runner: WebAnalysisRunner | None = None,
+    ticker_preflight: Callable[[str], None] | None = None,
+) -> FastAPI:
     active_store = job_store or store
     active_runner = job_runner or runner
+    active_ticker_preflight = ticker_preflight or validate_ticker_has_recent_market_data
 
     app = FastAPI(
         title="TradingAgents API",
@@ -97,6 +113,12 @@ def create_app(job_store: JobStore | None = None, job_runner: WebAnalysisRunner 
                 status_code=400,
                 detail=f"API key is not configured for provider '{request.llm_provider}'.",
             )
+        try:
+            active_ticker_preflight(request.ticker)
+        except TickerPreflightNotFound as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        except TickerPreflightUnavailable as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from None
         job = active_store.create(request)
         thread = Thread(target=active_runner.run_job, args=(job.job_id,), daemon=True)
         thread.start()
@@ -121,6 +143,47 @@ def create_app(job_store: JobStore | None = None, job_runner: WebAnalysisRunner 
             "status": "completed",
             **job.result,
         }
+
+    @app.get("/api/analyses/{job_id}/report.md")
+    def download_markdown_report(job_id: UUID) -> FileResponse:
+        job = active_store.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="analysis job not found")
+        if job.status != "completed" or job.result is None:
+            raise HTTPException(status_code=409, detail="analysis job is not completed")
+        report_path = job.result.get("markdown_report_path")
+        if not report_path:
+            raise HTTPException(status_code=404, detail="markdown report is not available")
+        path = Path(report_path)
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="markdown report file not found")
+        request = job.request
+        filename = f"TradingAgents_{request.ticker}_{request.trade_date.isoformat()}_report.md"
+        return FileResponse(path, media_type="text/markdown; charset=utf-8", filename=filename)
+
+    @app.get("/api/reports", response_model=MarkdownReportListResponse)
+    def list_reports() -> dict[str, Any]:
+        return {"reports": list_markdown_reports(DEFAULT_CONFIG["results_dir"])}
+
+    @app.get("/api/reports/{report_id}", response_model=MarkdownReportContentResponse)
+    def get_report(report_id: str) -> dict[str, Any]:
+        try:
+            return read_markdown_report(DEFAULT_CONFIG["results_dir"], report_id)
+        except FileNotFoundError:
+            raise HTTPException(status_code=404, detail="markdown report not found") from None
+        except ValueError:
+            raise HTTPException(status_code=400, detail="invalid report id") from None
+
+    @app.get("/api/reports/{report_id}/download")
+    def download_report(report_id: str) -> FileResponse:
+        base_dir = Path(DEFAULT_CONFIG["results_dir"]).expanduser().resolve()
+        try:
+            path = resolve_report_path(base_dir, report_id)
+        except FileNotFoundError:
+            raise HTTPException(status_code=404, detail="markdown report not found") from None
+        except ValueError:
+            raise HTTPException(status_code=400, detail="invalid report id") from None
+        return FileResponse(path, media_type="text/markdown; charset=utf-8", filename=path.name)
 
     @app.get("/api/analyses/{job_id}/events")
     async def stream_events(job_id: UUID) -> StreamingResponse:
@@ -175,4 +238,3 @@ def run() -> None:
 
 if __name__ == "__main__":
     run()
-

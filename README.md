@@ -208,6 +208,13 @@ npm run dev
 Open `http://127.0.0.1:5173`. The frontend expects the API at
 `http://127.0.0.1:8000`; set `VITE_API_BASE_URL` if you run it elsewhere.
 
+Completed web analyses save a CLI-style markdown report tree under
+`~/.tradingagents/logs/<TICKER>/<DATE>/reports/`, including
+`complete_report.md`. The final decision card in the web console includes a
+download link for the consolidated markdown report. The console also lists
+existing markdown reports from the logs directory so they can be previewed or
+downloaded from the browser.
+
 ## TradingAgents Package
 
 ### Implementation Details

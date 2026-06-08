@@ -15,6 +15,7 @@ from tradingagents.graph.trading_graph import TradingAgentsGraph
 from tradingagents_api.callbacks import StatsCallbackHandler
 from tradingagents_api.job_store import JobStore
 from tradingagents_api.models import AnalysisRequest
+from tradingagents_api.report_export import save_markdown_report
 
 
 ANALYST_ORDER = ["market", "social", "news", "fundamentals"]
@@ -195,6 +196,12 @@ class WebAnalysisRunner:
                 clear_checkpoint(config["data_cache_dir"], request.ticker, request.trade_date.isoformat())
 
             decision = graph.process_signal(final_decision)
+            markdown_report_path = save_markdown_report(
+                final_state,
+                request.ticker,
+                request.trade_date.isoformat(),
+                config["results_dir"],
+            )
             result = {
                 "decision": decision,
                 "final_trade_decision": final_decision,
@@ -206,6 +213,7 @@ class WebAnalysisRunner:
                     / "TradingAgentsStrategy_logs"
                     / f"full_states_log_{request.trade_date.isoformat()}.json"
                 ),
+                "markdown_report_path": str(markdown_report_path),
             }
             self.store.update_stats(job_id, stats_handler.get_stats())
             self.store.set_result(job_id, result)
@@ -218,6 +226,7 @@ class WebAnalysisRunner:
                     "decision": decision,
                     "rating": parse_rating(final_decision),
                     "log_path": result["log_path"],
+                    "markdown_report_path": result["markdown_report_path"],
                 },
             )
         finally:

@@ -117,4 +117,22 @@ class AnalysisResultResponse(BaseModel):
     sections: dict[str, str]
     stats: dict[str, int]
     log_path: str | None = None
+    markdown_report_path: str | None = None
 
+
+class MarkdownReportSummary(BaseModel):
+    id: str
+    ticker: str
+    trade_date: str
+    name: str
+    relative_path: str
+    modified_at: str
+    size_bytes: int
+
+
+class MarkdownReportListResponse(BaseModel):
+    reports: list[MarkdownReportSummary]
+
+
+class MarkdownReportContentResponse(MarkdownReportSummary):
+    content: str

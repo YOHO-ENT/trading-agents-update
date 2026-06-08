@@ -5,6 +5,8 @@ import type {
   CreatedAnalysis,
   JobEvent,
   JobStatusResponse,
+  MarkdownReportContent,
+  MarkdownReportSummary,
 } from "./types";
 
 export const API_BASE_URL =
@@ -50,11 +52,27 @@ export function getAnalysisResult(jobId: string): Promise<AnalysisResult> {
   return requestJson<AnalysisResult>(`/api/analyses/${jobId}/result`);
 }
 
+export async function listMarkdownReports(): Promise<MarkdownReportSummary[]> {
+  const body = await requestJson<{ reports: MarkdownReportSummary[] }>("/api/reports");
+  return body.reports;
+}
+
+export function getMarkdownReport(reportId: string): Promise<MarkdownReportContent> {
+  return requestJson<MarkdownReportContent>(`/api/reports/${encodeURIComponent(reportId)}`);
+}
+
 export function openEventSource(jobId: string): EventSource {
   return new EventSource(`${API_BASE_URL}/api/analyses/${jobId}/events`);
+}
+
+export function getMarkdownReportUrl(jobId: string): string {
+  return `${API_BASE_URL}/api/analyses/${jobId}/report.md`;
+}
+
+export function getSavedMarkdownReportDownloadUrl(reportId: string): string {
+  return `${API_BASE_URL}/api/reports/${encodeURIComponent(reportId)}/download`;
 }
 
 export function parseJobEvent(raw: MessageEvent<string>): JobEvent {
   return JSON.parse(raw.data) as JobEvent;
 }
-
