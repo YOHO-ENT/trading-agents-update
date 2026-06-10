@@ -1,0 +1,27 @@
+FROM python:3.12-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    TRADINGAGENTS_API_HOST=0.0.0.0 \
+    TRADINGAGENTS_API_PORT=8002 \
+    TRADINGAGENTS_RESULTS_DIR=/data/results \
+    TRADINGAGENTS_CACHE_DIR=/data/cache \
+    TRADINGAGENTS_MEMORY_LOG_PATH=/data/memory/trading_memory.md
+
+WORKDIR /app
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends git curl && \
+    rm -rf /var/lib/apt/lists/* && \
+    pip install --no-cache-dir uv==0.7.12
+
+COPY pyproject.toml uv.lock README.md ./
+COPY tradingagents ./tradingagents
+COPY tradingagents_api ./tradingagents_api
+COPY cli ./cli
+RUN uv pip install --system -e .
+
+RUN mkdir -p /data/results /data/cache /data/memory
+
+EXPOSE 8002
+
+CMD ["tradingagents-api"]
