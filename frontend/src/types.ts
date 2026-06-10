@@ -111,3 +111,19 @@ export interface MarkdownReportSummary {
 export interface MarkdownReportContent extends MarkdownReportSummary {
   content: string;
 }
+
+export interface MarketDataUniverseResponse {
+  status: "ok" | "unavailable";
+  base_url: string;
+  groups: Record<string, string[]>;
+  editable?: boolean | null;
+  message?: string | null;
+}
+
+export interface MarketDataScreenResponse {
+  status: "ok" | "unavailable";
+  base_url: string;
+  group?: string | null;
+  items: Array<Record<string, unknown>>;
+  message?: string | null;
+}

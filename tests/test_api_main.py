@@ -59,6 +59,40 @@ def allow_preflight(_ticker: str) -> None:
     return None
 
 
+class FakeMarketDataClient:
+    base_url = "http://market-data.test"
+
+    def __init__(self, *, fail: bool = False, empty: bool = False) -> None:
+        self.fail = fail
+        self.empty = empty
+
+    def get_universes(self):
+        if self.fail:
+            from tradingagents_api.market_data_lab import MarketDataLabUnavailable
+
+            raise MarketDataLabUnavailable("market data down")
+        return {
+            "status": "ok",
+            "base_url": self.base_url,
+            "groups": {} if self.empty else {"core": ["SPY", "NVDA"], "hk": ["0700.HK"]},
+            "editable": True,
+            "message": None,
+        }
+
+    def get_screen(self, *, group=None):
+        if self.fail:
+            from tradingagents_api.market_data_lab import MarketDataLabUnavailable
+
+            raise MarketDataLabUnavailable("market data down")
+        return {
+            "status": "ok",
+            "base_url": self.base_url,
+            "group": group,
+            "items": [] if self.empty else [{"ticker": "NVDA", "trend_score": 82}],
+            "message": None,
+        }
+
+
 def test_api_creates_job_and_returns_result():
     store = JobStore()
     client = TestClient(create_app(store, FakeRunner(store), ticker_preflight=allow_preflight))
@@ -145,6 +179,59 @@ def test_api_rejects_unknown_ticker_before_creating_job():
     assert response.json()["detail"] == "Ticker 'NOTREAL' was not found or has no recent market data."
     assert runner.calls == 0
     assert store._jobs == {}
+
+
+def test_api_returns_market_data_universes_for_ticker_selection():
+    client = TestClient(
+        create_app(
+            JobStore(),
+            FakeRunner(JobStore()),
+            ticker_preflight=allow_preflight,
+            market_data_client_factory=FakeMarketDataClient,
+        )
+    )
+
+    response = client.get("/api/market-data/universes")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "ok"
+    assert response.json()["groups"]["core"] == ["SPY", "NVDA"]
+
+
+def test_api_keeps_manual_ticker_available_when_market_data_unavailable():
+    client = TestClient(
+        create_app(
+            JobStore(),
+            FakeRunner(JobStore()),
+            ticker_preflight=allow_preflight,
+            market_data_client_factory=lambda: FakeMarketDataClient(fail=True),
+        )
+    )
+
+    response = client.get("/api/market-data/universes")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "unavailable"
+    assert response.json()["groups"] == {}
+    assert "market data down" in response.json()["message"]
+
+
+def test_api_returns_market_data_screen_for_selected_group():
+    client = TestClient(
+        create_app(
+            JobStore(),
+            FakeRunner(JobStore()),
+            ticker_preflight=allow_preflight,
+            market_data_client_factory=FakeMarketDataClient,
+        )
+    )
+
+    response = client.get("/api/market-data/screen?group=core")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "ok"
+    assert response.json()["group"] == "core"
+    assert response.json()["items"][0]["ticker"] == "NVDA"
 
 
 def test_api_returns_503_when_ticker_preflight_source_is_unavailable():

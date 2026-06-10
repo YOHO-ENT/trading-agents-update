@@ -224,6 +224,49 @@ input[type="date"] {
   color-scheme: dark;
 }
 
+.universe-selector {
+  border-top: 1px solid var(--border);
+  display: grid;
+  gap: 10px;
+  padding-top: 14px;
+}
+
+.selector-header {
+  align-items: center;
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+}
+
+.selector-header span {
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.mini-button {
+  background: rgba(11, 17, 32, 0.72);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 12px;
+  min-height: 28px;
+  padding: 4px 8px;
+}
+
+.mini-button:hover {
+  border-color: rgba(91, 163, 245, 0.45);
+  color: var(--text-primary);
+}
+
+.selector-note {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
 .checks {
   display: grid;
   gap: 8px;

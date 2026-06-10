@@ -7,6 +7,8 @@ import type {
   JobStatusResponse,
   MarkdownReportContent,
   MarkdownReportSummary,
+  MarketDataScreenResponse,
+  MarketDataUniverseResponse,
 } from "./types";
 
 export const API_BASE_URL =
@@ -35,6 +37,15 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
 
 export function getConfigOptions(): Promise<ConfigOptions> {
   return requestJson<ConfigOptions>("/api/config/options");
+}
+
+export function getMarketDataUniverses(): Promise<MarketDataUniverseResponse> {
+  return requestJson<MarketDataUniverseResponse>("/api/market-data/universes");
+}
+
+export function getMarketDataScreen(group?: string): Promise<MarketDataScreenResponse> {
+  const query = group ? `?group=${encodeURIComponent(group)}` : "";
+  return requestJson<MarketDataScreenResponse>(`/api/market-data/screen${query}`);
 }
 
 export function createAnalysis(payload: AnalysisRequest): Promise<CreatedAnalysis> {

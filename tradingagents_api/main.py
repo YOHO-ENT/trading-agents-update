@@ -19,6 +19,12 @@ from tradingagents.default_config import DEFAULT_CONFIG
 from tradingagents.llm_clients.api_key_env import get_api_key_env
 from tradingagents.llm_clients.model_catalog import MODEL_OPTIONS
 from tradingagents_api.job_store import JobEvent, JobStore
+from tradingagents_api.market_data_lab import (
+    MarketDataLabClient,
+    MarketDataLabUnavailable,
+    unavailable_screen,
+    unavailable_universes,
+)
 from tradingagents_api.models import (
     AnalysisCreated,
     AnalysisRequest,
@@ -26,6 +32,8 @@ from tradingagents_api.models import (
     JobStatusResponse,
     MarkdownReportContentResponse,
     MarkdownReportListResponse,
+    MarketDataScreenResponse,
+    MarketDataUniverseResponse,
 )
 from tradingagents_api.report_registry import list_markdown_reports, read_markdown_report, resolve_report_path
 from tradingagents_api.runner import WebAnalysisRunner
@@ -44,10 +52,12 @@ def create_app(
     job_store: JobStore | None = None,
     job_runner: WebAnalysisRunner | None = None,
     ticker_preflight: Callable[[str], None] | None = None,
+    market_data_client_factory: Callable[[], MarketDataLabClient] | None = None,
 ) -> FastAPI:
     active_store = job_store or store
     active_runner = job_runner or runner
     active_ticker_preflight = ticker_preflight or validate_ticker_has_recent_market_data
+    active_market_data_client_factory = market_data_client_factory or MarketDataLabClient
 
     app = FastAPI(
         title="TradingAgents API",
@@ -104,6 +114,22 @@ def create_app(
             "languages": ["English", "Chinese", "Spanish", "French", "German", "Japanese", "Korean"],
             "asset_types": ["auto", "stock", "crypto"],
         }
+
+    @app.get("/api/market-data/universes", response_model=MarketDataUniverseResponse)
+    def market_data_universes() -> dict[str, Any]:
+        client = active_market_data_client_factory()
+        try:
+            return client.get_universes()
+        except MarketDataLabUnavailable as exc:
+            return unavailable_universes(client.base_url, str(exc))
+
+    @app.get("/api/market-data/screen", response_model=MarketDataScreenResponse)
+    def market_data_screen(group: str | None = None) -> dict[str, Any]:
+        client = active_market_data_client_factory()
+        try:
+            return client.get_screen(group=group)
+        except MarketDataLabUnavailable as exc:
+            return unavailable_screen(client.base_url, group, str(exc))
 
     @app.post("/api/analyses", response_model=AnalysisCreated, status_code=202)
     def create_analysis(request: AnalysisRequest) -> AnalysisCreated:

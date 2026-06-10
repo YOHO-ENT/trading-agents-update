@@ -136,3 +136,19 @@ class MarkdownReportListResponse(BaseModel):
 
 class MarkdownReportContentResponse(MarkdownReportSummary):
     content: str
+
+
+class MarketDataUniverseResponse(BaseModel):
+    status: Literal["ok", "unavailable"]
+    base_url: str
+    groups: dict[str, list[str]] = Field(default_factory=dict)
+    editable: bool | None = None
+    message: str | None = None
+
+
+class MarketDataScreenResponse(BaseModel):
+    status: Literal["ok", "unavailable"]
+    base_url: str
+    group: str | None = None
+    items: list[dict[str, Any]] = Field(default_factory=list)
+    message: str | None = None

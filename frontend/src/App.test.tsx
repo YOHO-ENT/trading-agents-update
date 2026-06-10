@@ -49,6 +49,21 @@ describe("App", () => {
             json: async () => options,
           };
         }
+        if (url.endsWith("/api/market-data/universes")) {
+          return {
+            ok: true,
+            json: async () => ({
+              status: "ok",
+              base_url: "http://127.0.0.1:8010",
+              groups: {
+                core: ["SPY", "NVDA"],
+                hk: ["0700.HK"],
+              },
+              editable: true,
+              message: null,
+            }),
+          };
+        }
         if (url.endsWith("/api/analyses") && init?.method === "POST") {
           return {
             ok: false,
@@ -114,8 +129,18 @@ describe("App", () => {
 
     expect(await screen.findByText("Analysis Setup")).toBeInTheDocument();
     expect(screen.getByLabelText("Ticker")).toHaveValue("SPY");
+    expect(await screen.findByLabelText("Universe Group")).toHaveValue("core");
     expect(screen.getByText("Market Analyst")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /run analysis/i })).toBeInTheDocument();
+  });
+
+  it("fills the ticker from the Market Data Lab universe selector", async () => {
+    render(<App />);
+
+    expect(await screen.findByLabelText("Universe Group")).toHaveValue("core");
+    fireEvent.change(screen.getByLabelText("Universe Ticker"), { target: { value: "NVDA" } });
+
+    expect(screen.getByLabelText("Ticker")).toHaveValue("NVDA");
   });
 
   it("opens saved markdown reports in a separate report library view", async () => {

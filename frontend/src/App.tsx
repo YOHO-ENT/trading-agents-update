@@ -19,6 +19,7 @@ import {
   createAnalysis,
   getAnalysisResult,
   getConfigOptions,
+  getMarketDataUniverses,
   getMarkdownReport,
   getMarkdownReportUrl,
   getSavedMarkdownReportDownloadUrl,
@@ -36,6 +37,7 @@ import type {
   LogLine,
   MarkdownReportContent,
   MarkdownReportSummary,
+  MarketDataUniverseResponse,
   ProviderOption,
   RunStats,
   ToolCall,
@@ -230,6 +232,9 @@ export default function App() {
   const [reportError, setReportError] = useState<string | null>(null);
   const [reportsViewOpen, setReportsViewOpen] = useState(false);
   const [selectedReportFolder, setSelectedReportFolder] = useState<string | null>(null);
+  const [marketDataUniverses, setMarketDataUniverses] = useState<MarketDataUniverseResponse | null>(null);
+  const [selectedUniverseGroup, setSelectedUniverseGroup] = useState("");
+  const [marketDataLoading, setMarketDataLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const eventSourceRef = useRef<EventSource | null>(null);
@@ -251,6 +256,7 @@ export default function App() {
 
   useEffect(() => {
     void refreshSavedReports();
+    void refreshMarketDataUniverses();
   }, []);
 
   useEffect(() => {
@@ -281,6 +287,13 @@ export default function App() {
     () => reportFolders.find((folder) => folder.key === selectedReportFolder) ?? null,
     [reportFolders, selectedReportFolder],
   );
+  const universeGroups = useMemo(() => {
+    return Object.entries(marketDataUniverses?.groups ?? {}).filter(([, tickers]) => tickers.length > 0);
+  }, [marketDataUniverses]);
+  const selectedUniverseTickers = useMemo(() => {
+    return selectedUniverseGroup ? marketDataUniverses?.groups[selectedUniverseGroup] ?? [] : [];
+  }, [marketDataUniverses, selectedUniverseGroup]);
+  const selectedUniverseTickerValue = selectedUniverseTickers.includes(form?.ticker ?? "") ? form?.ticker ?? "" : "";
 
   function updateForm(update: Partial<AnalysisRequest>) {
     setForm((current) => (current ? { ...current, ...update } : current));
@@ -305,6 +318,37 @@ export default function App() {
       : [...form.analysts, analyst];
     if (next.length > 0) {
       updateForm({ analysts: next });
+    }
+  }
+
+  async function refreshMarketDataUniverses() {
+    setMarketDataLoading(true);
+    try {
+      const payload = await getMarketDataUniverses();
+      setMarketDataUniverses(payload);
+      setSelectedUniverseGroup((current) => {
+        if (current && payload.groups[current]?.length) return current;
+        const firstGroup = Object.entries(payload.groups).find(([, tickers]) => tickers.length > 0);
+        return firstGroup?.[0] ?? "";
+      });
+    } catch (err) {
+      setMarketDataUniverses({
+        status: "unavailable",
+        base_url: "",
+        groups: {},
+        message: err instanceof Error ? err.message : String(err),
+      });
+      setSelectedUniverseGroup("");
+    } finally {
+      setMarketDataLoading(false);
+    }
+  }
+
+  function changeUniverseGroup(group: string) {
+    setSelectedUniverseGroup(group);
+    const firstTicker = marketDataUniverses?.groups[group]?.[0];
+    if (firstTicker) {
+      updateForm({ ticker: firstTicker });
     }
   }
 
@@ -658,6 +702,48 @@ export default function App() {
                 maxLength={32}
               />
             </label>
+
+            <div className="universe-selector">
+              <div className="selector-header">
+                <span>Market Data Lab</span>
+                <button className="mini-button" type="button" onClick={() => void refreshMarketDataUniverses()}>
+                  {marketDataLoading ? "Loading" : "Refresh"}
+                </button>
+              </div>
+              {marketDataUniverses?.status === "unavailable" ? (
+                <p className="selector-note">{marketDataUniverses.message ?? "Market Data Lab unavailable."}</p>
+              ) : (
+                <>
+                  <label>
+                    Universe Group
+                    <select value={selectedUniverseGroup} onChange={(event) => changeUniverseGroup(event.target.value)}>
+                      <option value="">Manual ticker</option>
+                      {universeGroups.map(([group, tickers]) => (
+                        <option key={group} value={group}>
+                          {group} ({tickers.length})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {selectedUniverseTickers.length > 0 && (
+                    <label>
+                      Universe Ticker
+                      <select
+                        value={selectedUniverseTickerValue}
+                        onChange={(event) => updateForm({ ticker: event.target.value })}
+                      >
+                        {!selectedUniverseTickerValue && <option value="">Choose ticker</option>}
+                        {selectedUniverseTickers.map((ticker) => (
+                          <option key={ticker} value={ticker}>
+                            {ticker}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                </>
+              )}
+            </div>
 
             <label>
               Analysis Date
